@@ -26,6 +26,53 @@ describe("rate-limit helpers", () => {
 
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("should keep raw IPv6 identifiers in Redis keys and analytics when Upstash is configured", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-02-18T12:00:30.000Z"));
+    process.env.KV_REST_API_URL = "https://example-kv.upstash.io";
+    process.env.KV_REST_API_TOKEN = "test-token";
+
+    const commands: unknown[][] = [];
+    const respond = (command: unknown[]) =>
+      command[0] === "evalsha" ? { result: [59, 60] } : { result: 1 };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const body: unknown = JSON.parse(String(init?.body));
+        const isPipeline = String(url).endsWith("/pipeline");
+        const batch = isPipeline ? (body as unknown[][]) : [body as unknown[]];
+        commands.push(...batch);
+        const payload = isPipeline ? batch.map(respond) : respond(body as unknown[]);
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      })
+    );
+
+    const { checkPublicRateLimit } = await import("@/lib/rate-limit");
+    const result = await checkPublicRateLimit("2001:db8::1");
+
+    const currentWindow = Math.floor(Date.now() / 60_000);
+    expect(result).toMatchObject({ success: true, limit: 60, remaining: 59, policy: "upstash" });
+    expect(commands).toContainEqual(
+      expect.arrayContaining([
+        "evalsha",
+        `ratelimit:public:2001:db8::1:${currentWindow}`,
+        `ratelimit:public:2001:db8::1:${currentWindow - 1}`,
+      ])
+    );
+    await vi.waitFor(() => {
+      expect(commands).toContainEqual([
+        "zincrby",
+        expect.stringMatching(/^ratelimit:public:events:\d+$/),
+        1,
+        JSON.stringify({ identifier: "2001:db8::1", success: true }),
+      ]);
+    });
   });
 
   it("returns all rate-limit headers with policy/status metadata", async () => {
