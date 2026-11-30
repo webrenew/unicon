@@ -30,6 +30,8 @@ describe("rate-limit helpers", () => {
   });
 
   it("should keep raw IPv6 identifiers in Redis keys and analytics when Upstash is configured", async () => {
+    // Fake only Date so the window in the Redis keys is deterministic. Real timers
+    // keep the SDK's async requests and vi.waitFor polling working.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-02-18T12:00:30.000Z"));
     process.env.KV_REST_API_URL = "https://example-kv.upstash.io";
