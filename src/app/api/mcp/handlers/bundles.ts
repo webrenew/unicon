@@ -2,7 +2,7 @@
  * MCP Tool Handlers: list_my_bundles, get_my_bundle, create_my_bundle (authenticated)
  */
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { getIconsByIds } from "@/lib/queries";
 import { generateReactBundle, generateSvgBundle, generateJsonBundle } from "@/lib/icon-converters";
