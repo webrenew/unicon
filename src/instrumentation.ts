@@ -1,6 +1,11 @@
 import * as Sentry from "@sentry/nextjs";
 import { registerOTel } from "@vercel/otel";
-import { dropSentryLog, SENTRY_DATA_COLLECTION, SENTRY_TUNNEL_PATH } from "@/lib/sentry-options";
+import {
+  createServerBeforeSend,
+  dropSentryLog,
+  SENTRY_DATA_COLLECTION,
+  SENTRY_TUNNEL_PATH,
+} from "@/lib/sentry-options";
 
 // Mirror of the client-side filter (see instrumentation-client.ts). This is a
 // browser-only DOM crash and won't fire server-side, but keeping the configs
@@ -26,6 +31,8 @@ export async function register() {
       ignoreErrors,
       dataCollection: SENTRY_DATA_COLLECTION,
       beforeSendLog: dropSentryLog,
+      // Drops the MCP SDK's 4xx answers to malformed client requests (UNICON-F).
+      beforeSend: createServerBeforeSend(),
       integrations: [Sentry.serveTunnelIntegration({ path: SENTRY_TUNNEL_PATH })],
     });
   }
@@ -38,6 +45,8 @@ export async function register() {
       ignoreErrors,
       dataCollection: SENTRY_DATA_COLLECTION,
       beforeSendLog: dropSentryLog,
+      // Drops the MCP SDK's 4xx answers to malformed client requests (UNICON-F).
+      beforeSend: createServerBeforeSend(),
       integrations: [Sentry.serveTunnelIntegration({ path: SENTRY_TUNNEL_PATH })],
     });
   }
