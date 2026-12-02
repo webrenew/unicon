@@ -26,9 +26,9 @@ vi.mock("@modelcontextprotocol/server", () => ({
   },
   isLegacyRequest: vi.fn().mockResolvedValue(false),
   WebStandardStreamableHTTPServerTransport: class {},
-  createMcpHandler: (factory: (ctx: { era: "modern" }) => unknown) => ({
-    fetch: async (request: Request) => {
-      factory({ era: "modern" });
+  createMcpHandler: (factory: (ctx: { era: "modern"; authInfo?: unknown }) => unknown) => ({
+    fetch: async (request: Request, options?: { authInfo?: unknown }) => {
+      factory({ era: "modern", authInfo: options?.authInfo });
       return mcpServerMocks.handleRequest(request);
     },
     close: mcpServerMocks.close,

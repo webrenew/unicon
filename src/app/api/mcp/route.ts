@@ -13,7 +13,9 @@
  */
 
 import {
+  type AuthInfo,
   createMcpHandler,
+  type McpHandlerRequestOptions,
   isLegacyRequest,
   McpServer,
   WebStandardStreamableHTTPServerTransport,
@@ -79,6 +81,10 @@ QUICK START:
 - Specific icon: get_icon({ iconId: "lucide:home", format: "react" })
 
 Read unicon://instructions for detailed usage.`,
+  }, {
+    // A stateless endpoint never sends list-changed notifications; saying so
+    // keeps clients from holding subscriptions/listen streams open for them.
+    capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
   });
 
   // Register public tools
@@ -95,39 +101,48 @@ Read unicon://instructions for detailed usage.`,
   return server;
 }
 
-/** One request's MCP serving: answers the request, then releases its server. */
-interface McpRequestLeg {
-  fetch: (request: Request) => Promise<Response>;
-  close: () => Promise<void>;
-}
-
 /**
  * Serves a 2025-era (initialize-based) request on a fresh stateless transport
- * with JSON responses, as this route did before 2026-07-28 support.
+ * with JSON responses, as this route did before 2026-07-28 support. The JSON
+ * body is complete when handleRequest resolves, so closing afterwards is safe.
  */
-function createLegacyLeg(authContext: AuthContext | undefined): McpRequestLeg {
+async function serveLegacyRequest(request: Request, authContext: AuthContext | undefined): Promise<Response> {
   const server = createMcpServer(authContext);
   const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-  return {
-    fetch: async (request) => {
-      await server.connect(transport);
-      return transport.handleRequest(request);
-    },
-    close: () => server.close(),
-  };
+  try {
+    await server.connect(transport);
+    return await transport.handleRequest(request);
+  } finally {
+    // Ensure server resources are cleaned up to prevent memory leaks
+    await server.close().catch((closeError: unknown) => logger.error("MCP Close Error:", closeError));
+  }
 }
 
 /**
- * Serves a 2026-07-28 request from its per-request metadata (stateless, no
- * initialize). Unknown versions get UnsupportedProtocolVersionError listing
- * the supported ones, as the spec requires.
+ * Carries the API-token auth context to the 2026-07-28 handler. The SDK passes
+ * AuthInfo through untouched and never verifies it; the token itself stays out.
  */
-function createModernLeg(authContext: AuthContext | undefined): McpRequestLeg {
-  return createMcpHandler(() => createMcpServer(authContext), {
-    legacy: "reject",
-    onerror: (error) => logger.warn("MCP request rejected:", error.message),
-  });
+function toRequestOptions(authContext: AuthContext | undefined): McpHandlerRequestOptions {
+  if (!authContext) return {};
+  return { authInfo: { token: "", clientId: authContext.userId, scopes: [], extra: { userId: authContext.userId } } };
 }
+
+/** Reads back the auth context {@link toRequestOptions} stored. */
+function toAuthContext(authInfo: AuthInfo | undefined): AuthContext | undefined {
+  const userId = authInfo?.extra?.userId;
+  return typeof userId === "string" ? { userId } : undefined;
+}
+
+/**
+ * Serves 2026-07-28 requests from their per-request metadata (stateless, no
+ * initialize); unknown versions get UnsupportedProtocolVersionError listing the
+ * supported ones. One handler per instance: the SDK builds a server per request
+ * and closes each one after its final response, including streamed ones.
+ */
+const modernHandler = createMcpHandler(({ authInfo }) => createMcpServer(toAuthContext(authInfo)), {
+  legacy: "reject",
+  onerror: (error) => logger.warn("MCP handler error:", error),
+});
 
 // Extract auth context from request headers
 async function getAuthContext(request: Request): Promise<AuthContext | undefined> {
@@ -155,13 +170,14 @@ async function handleMcpRequest(request: Request, method: string): Promise<Respo
   // Extract auth context if token provided
   const authContext = await getAuthContext(request);
 
-  // isLegacyRequest reads a clone of the body, so the chosen leg can still read
+  // isLegacyRequest reads a clone of the body, so either leg can still read
   // it. If classification itself fails, serve the request as this route always did.
   const isLegacy = await isLegacyRequest(request).catch(() => true);
-  const leg = isLegacy ? createLegacyLeg(authContext) : createModernLeg(authContext);
 
   try {
-    const response = await leg.fetch(request);
+    const response = isLegacy
+      ? await serveLegacyRequest(request, authContext)
+      : await modernHandler.fetch(request, toRequestOptions(authContext));
     return withCors(response);
   } catch (error) {
     logger.error(`MCP ${method} Error:`, error);
@@ -181,13 +197,6 @@ async function handleMcpRequest(request: Request, method: string): Promise<Respo
         }
       )
     );
-  } finally {
-    // Ensure server resources are cleaned up to prevent memory leaks
-    try {
-      await leg.close();
-    } catch (closeError) {
-      logger.error(`MCP ${method} Close Error:`, closeError);
-    }
   }
 }
 

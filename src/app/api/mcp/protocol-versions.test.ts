@@ -35,6 +35,23 @@ vi.mock("@/lib/request-ip", () => ({
   getTrustedClientIp: vi.fn(),
 }));
 
+// The real handlers plus one probe tool that sends a progress notification
+// before its result, which turns a 2026-07-28 response into an SSE stream.
+vi.mock("./handlers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./handlers")>();
+  return {
+    ...actual,
+    registerResources: (server: Parameters<typeof actual.registerResources>[0]) => {
+      actual.registerResources(server);
+      server.registerTool("progress_probe", { description: "Test only" }, async (ctx) => {
+        await ctx.mcpReq.notify({ method: "notifications/progress", params: { progressToken: "probe", progress: 1 } });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { content: [{ type: "text", text: "probe done" }] };
+      });
+    },
+  };
+});
+
 const MODERN_VERSION = "2026-07-28";
 const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 const CLIENT_INFO = { name: "unicon-protocol-test", version: "1.0.0" };
@@ -148,7 +165,10 @@ describe("POST /api/mcp protocol versions", () => {
     );
     expect(init.status).toBe(200);
     const initBody = await readJsonRpc(init);
-    expect((initBody.result as { protocolVersion?: string }).protocolVersion).toBe(version);
+    const initResult = initBody.result as { protocolVersion?: string; capabilities?: { tools?: { listChanged?: boolean } } };
+    expect(initResult.protocolVersion).toBe(version);
+    // A stateless server cannot send list-changed notifications, so it must not advertise them.
+    expect(initResult.capabilities?.tools?.listChanged).toBe(false);
 
     // 2024-11-05 and 2025-03-26 predate the MCP-Protocol-Version header.
     const versionHeader: Record<string, string> =
@@ -174,6 +194,20 @@ describe("POST /api/mcp protocol versions", () => {
     expect(result?.structuredContent?.query).toBe("arrow");
   });
 
+  it("should deliver the final result when a 2026-07-28 tool streams a notification first", async () => {
+    const request = modernRequest("tools/call", MODERN_VERSION, { name: "progress_probe", arguments: {} });
+    request.headers.set("Mcp-Name", "progress_probe");
+    const body = JSON.parse(await request.clone().text()) as { params: { _meta: Record<string, unknown> } };
+    body.params._meta.progressToken = "probe";
+
+    const response = await POST(new Request(request, { body: JSON.stringify(body) }));
+
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).toContain("notifications/progress");
+    expect(text).toContain("probe done");
+  });
+
   it("should list bundle tools when a 2026-07-28 client sends a valid API token", async () => {
     vi.mocked(validateApiToken).mockResolvedValue({ valid: true, userId: "user_1", scope: "bundles:read" });
     const request = modernRequest("tools/list", MODERN_VERSION);
@@ -189,6 +223,16 @@ describe("POST /api/mcp protocol versions", () => {
     const response = await POST(modernRequest("tools/list", MODERN_VERSION));
 
     expect(toolNames(await readJsonRpc(response))).not.toContain("list_my_bundles");
+  });
+
+  it("should list bundle tools when a legacy client sends a valid API token", async () => {
+    vi.mocked(validateApiToken).mockResolvedValue({ valid: true, userId: "user_1", scope: "bundles:read" });
+    const auth = { Authorization: "Bearer uni_test_token", "MCP-Protocol-Version": "2025-11-25" };
+
+    const response = await POST(mcpRequest({ jsonrpc: "2.0", id: 2, method: "tools/list" }, auth));
+
+    expect(response.status).toBe(200);
+    expect(toolNames(await readJsonRpc(response))).toContain("list_my_bundles");
   });
 
   it("should answer 400 with a parse error when the body is not JSON", async () => {
