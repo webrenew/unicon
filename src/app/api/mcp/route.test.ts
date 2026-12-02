@@ -12,30 +12,27 @@ import {
 } from "./handlers";
 
 const mcpServerMocks = vi.hoisted(() => ({
-  connect: vi.fn().mockResolvedValue(undefined),
   close: vi.fn().mockResolvedValue(undefined),
   handleRequest: vi.fn(),
 }));
 
-vi.mock("@modelcontextprotocol/sdk/server/mcp.js", () => ({
+// The handler builds the server from the factory the route passes, as the SDK
+// does for each request, then answers with the mocked response.
+vi.mock("@modelcontextprotocol/server", () => ({
   McpServer: class {
     constructor(config: unknown) {
       void config;
     }
-
-    connect = mcpServerMocks.connect;
-    close = mcpServerMocks.close;
   },
-}));
-
-vi.mock("@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js", () => ({
-  WebStandardStreamableHTTPServerTransport: class {
-    constructor(opts: unknown) {
-      void opts;
-    }
-
-    handleRequest = mcpServerMocks.handleRequest;
-  },
+  isLegacyRequest: vi.fn().mockResolvedValue(false),
+  WebStandardStreamableHTTPServerTransport: class {},
+  createMcpHandler: (factory: (ctx: { era: "modern" }) => unknown) => ({
+    fetch: async (request: Request) => {
+      factory({ era: "modern" });
+      return mcpServerMocks.handleRequest(request);
+    },
+    close: mcpServerMocks.close,
+  }),
 }));
 
 vi.mock("./handlers", () => ({

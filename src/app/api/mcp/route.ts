@@ -7,10 +7,17 @@
  * URL: https://unicon.sh/api/mcp
  *
  * CORS: Open access enabled for cloud IDE integrations (v0, Bolt, Lovable, etc.)
+ *
+ * Protocol: serves MCP 2026-07-28 (stateless, per-request metadata) and the
+ * initialize-based revisions 2024-11-05 through 2025-11-25 on the same URL.
  */
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import {
+  createMcpHandler,
+  isLegacyRequest,
+  McpServer,
+  WebStandardStreamableHTTPServerTransport,
+} from "@modelcontextprotocol/server";
 import { logger } from "@/lib/logger";
 import { validateApiToken } from "@/lib/auth/api-token";
 import { checkPublicRateLimit, getRateLimitHeaders } from "@/lib/rate-limit";
@@ -29,7 +36,7 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-Id",
+    "Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-Id",
 };
 
 // Helper to add CORS headers to a response
@@ -88,11 +95,37 @@ Read unicon://instructions for detailed usage.`,
   return server;
 }
 
-// Create transport for stateless mode (new transport per request)
-// Note: Omitting sessionIdGenerator enables stateless mode (no session tracking)
-function createTransport() {
-  return new WebStandardStreamableHTTPServerTransport({
-    enableJsonResponse: true,
+/** One request's MCP serving: answers the request, then releases its server. */
+interface McpRequestLeg {
+  fetch: (request: Request) => Promise<Response>;
+  close: () => Promise<void>;
+}
+
+/**
+ * Serves a 2025-era (initialize-based) request on a fresh stateless transport
+ * with JSON responses, as this route did before 2026-07-28 support.
+ */
+function createLegacyLeg(authContext: AuthContext | undefined): McpRequestLeg {
+  const server = createMcpServer(authContext);
+  const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+  return {
+    fetch: async (request) => {
+      await server.connect(transport);
+      return transport.handleRequest(request);
+    },
+    close: () => server.close(),
+  };
+}
+
+/**
+ * Serves a 2026-07-28 request from its per-request metadata (stateless, no
+ * initialize). Unknown versions get UnsupportedProtocolVersionError listing
+ * the supported ones, as the spec requires.
+ */
+function createModernLeg(authContext: AuthContext | undefined): McpRequestLeg {
+  return createMcpHandler(() => createMcpServer(authContext), {
+    legacy: "reject",
+    onerror: (error) => logger.warn("MCP request rejected:", error.message),
   });
 }
 
@@ -122,12 +155,13 @@ async function handleMcpRequest(request: Request, method: string): Promise<Respo
   // Extract auth context if token provided
   const authContext = await getAuthContext(request);
 
-  const server = createMcpServer(authContext);
-  const transport = createTransport();
+  // isLegacyRequest reads a clone of the body, so the chosen leg can still read
+  // it. If classification itself fails, serve the request as this route always did.
+  const isLegacy = await isLegacyRequest(request).catch(() => true);
+  const leg = isLegacy ? createLegacyLeg(authContext) : createModernLeg(authContext);
 
   try {
-    await server.connect(transport);
-    const response = await transport.handleRequest(request);
+    const response = await leg.fetch(request);
     return withCors(response);
   } catch (error) {
     logger.error(`MCP ${method} Error:`, error);
@@ -150,7 +184,7 @@ async function handleMcpRequest(request: Request, method: string): Promise<Respo
   } finally {
     // Ensure server resources are cleaned up to prevent memory leaks
     try {
-      await server.close();
+      await leg.close();
     } catch (closeError) {
       logger.error(`MCP ${method} Close Error:`, closeError);
     }

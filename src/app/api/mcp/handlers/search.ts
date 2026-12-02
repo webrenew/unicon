@@ -2,7 +2,7 @@
  * MCP Tool Handler: search_icons
  */
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { searchIcons, getSearchCount } from "@/lib/queries";
 import {

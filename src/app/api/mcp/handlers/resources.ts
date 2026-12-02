@@ -2,7 +2,7 @@
  * MCP Resource registrations: sources, categories, stats, starter_packs, instructions
  */
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { getSources, getCategories, getTotalIconCount } from "@/lib/queries";
 import { STARTER_PACKS } from "@/lib/starter-packs";
 
