@@ -51,8 +51,8 @@
     "prepare": "husky"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.83",
-    "@ai-sdk/openai": "^4.0.97",
+    "@ai-sdk/anthropic": "^4.0.111",
+    "@ai-sdk/openai": "^4.0.125",
     "@libsql/client": "^0.18.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "@opentelemetry/sdk-trace-node": "^2.12.0",
@@ -74,7 +74,7 @@
     "@vercel/functions": "^3.10.4",
     "@vercel/otel": "^2.1.4",
     "@vercel/speed-insights": "^2.0.0",
-    "ai": "^7.0.145",
+    "ai": "^7.0.184",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
