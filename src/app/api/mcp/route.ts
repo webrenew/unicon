@@ -119,12 +119,16 @@ async function serveLegacyRequest(request: Request, authContext: AuthContext | u
 }
 
 /**
- * Carries the API-token auth context to the 2026-07-28 handler. The SDK passes
- * AuthInfo through untouched and never verifies it; the token itself stays out.
+ * Carries the API-token auth context to the 2026-07-28 handler in
+ * `AuthInfo.extra`. The SDK passes AuthInfo through untouched and never
+ * verifies it. `token` and `clientId` are required by the type only: the token
+ * itself stays out, and `clientId` names the credential kind, not a user.
  */
 function toRequestOptions(authContext: AuthContext | undefined): McpHandlerRequestOptions {
   if (!authContext) return {};
-  return { authInfo: { token: "", clientId: authContext.userId, scopes: [], extra: { userId: authContext.userId } } };
+  return {
+    authInfo: { token: "", clientId: "unicon-api-token", scopes: [], extra: { userId: authContext.userId } },
+  };
 }
 
 /** Reads back the auth context {@link toRequestOptions} stored. */
@@ -165,16 +169,29 @@ async function getAuthContext(request: Request): Promise<AuthContext | undefined
   return undefined;
 }
 
+/**
+ * True when the request belongs on the 2025-era (initialize-based) leg.
+ * isLegacyRequest reads a clone of the body, so either leg can still read it.
+ * The SDK routes everything it does not classify as legacy to the modern
+ * handler; if classification itself fails (it rejects only for an already
+ * consumed body), this route deliberately serves the request as it always did.
+ */
+async function classifyAsLegacy(request: Request): Promise<boolean> {
+  try {
+    return await isLegacyRequest(request);
+  } catch (error) {
+    logger.warn("MCP request classification failed; serving as legacy:", error);
+    return true;
+  }
+}
+
 // Shared handler for MCP requests (used by both POST and GET)
 async function handleMcpRequest(request: Request, method: string): Promise<Response> {
   // Extract auth context if token provided
   const authContext = await getAuthContext(request);
 
-  // isLegacyRequest reads a clone of the body, so either leg can still read
-  // it. If classification itself fails, serve the request as this route always did.
-  const isLegacy = await isLegacyRequest(request).catch(() => true);
-
   try {
+    const isLegacy = await classifyAsLegacy(request);
     const response = isLegacy
       ? await serveLegacyRequest(request, authContext)
       : await modernHandler.fetch(request, toRequestOptions(authContext));

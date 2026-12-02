@@ -165,10 +165,14 @@ describe("POST /api/mcp protocol versions", () => {
     );
     expect(init.status).toBe(200);
     const initBody = await readJsonRpc(init);
-    const initResult = initBody.result as { protocolVersion?: string; capabilities?: { tools?: { listChanged?: boolean } } };
+    const initResult = initBody.result as {
+      protocolVersion?: string;
+      capabilities?: { tools?: { listChanged?: boolean }; resources?: { listChanged?: boolean } };
+    };
     expect(initResult.protocolVersion).toBe(version);
     // A stateless server cannot send list-changed notifications, so it must not advertise them.
     expect(initResult.capabilities?.tools?.listChanged).toBe(false);
+    expect(initResult.capabilities?.resources?.listChanged).toBe(false);
 
     // 2024-11-05 and 2025-03-26 predate the MCP-Protocol-Version header.
     const versionHeader: Record<string, string> =
@@ -217,6 +221,17 @@ describe("POST /api/mcp protocol versions", () => {
 
     expect(response.status).toBe(200);
     expect(toolNames(await readJsonRpc(response))).toContain("list_my_bundles");
+  });
+
+  it("should hide bundle tools when a 2026-07-28 client sends an API token that does not validate", async () => {
+    vi.mocked(validateApiToken).mockResolvedValue({ valid: false });
+    const request = modernRequest("tools/list", MODERN_VERSION);
+    request.headers.set("Authorization", "Bearer uni_revoked_token");
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(200);
+    expect(toolNames(await readJsonRpc(response))).not.toContain("list_my_bundles");
   });
 
   it("should hide bundle tools when a 2026-07-28 client sends no API token", async () => {
