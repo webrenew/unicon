@@ -4,7 +4,10 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   createClientBeforeSend,
+  createServerBeforeSend,
   dropSentryLog,
+  MCP_SERVER_MECHANISM,
+  MCP_TRANSPORT_ERROR_TYPE,
   SENTRY_DATA_COLLECTION,
   SENTRY_TUNNEL_PATH,
   UNHANDLED_REJECTION_MECHANISM,
@@ -40,6 +43,7 @@ describe("Sentry instrumentation files", () => {
     expect(client).toMatch(/tunnel:\s*\{\s*path:\s*SENTRY_TUNNEL_PATH/);
     expect(client).toMatch(/dataCollection:\s*SENTRY_DATA_COLLECTION/);
     expect(server.match(/beforeSendLog:\s*dropSentryLog/g)).toHaveLength(2);
+    expect(server.match(/beforeSend:\s*createServerBeforeSend\(\)/g)).toHaveLength(2);
     expect(client).toMatch(/beforeSendLog:\s*dropSentryLog/);
     expect(SENTRY_TUNNEL_PATH).toBe("/monitoring");
   });
@@ -122,7 +126,74 @@ describe("client beforeSend", () => {
   });
 });
 
+function mcpEvent(
+  value: string,
+  { type = "Error", errorType = MCP_TRANSPORT_ERROR_TYPE, mechanismType = MCP_SERVER_MECHANISM } = {}
+) {
+  return {
+    exception: {
+      values: [{ type, value, mechanism: { type: mechanismType, handled: false, data: { error_type: errorType } } }],
+    },
+  };
+}
+
+describe("server beforeSend", () => {
+  const beforeSend = createServerBeforeSend();
+
+  it.each([
+    ["SyntaxError", `Unexpected token 'n', "{not json" is not valid JSON`],
+    ["SyntaxError", "Unexpected end of JSON input"],
+    ["Error", "Not Acceptable: Client must accept both application/json and text/event-stream"],
+    ["Error", "Unsupported Media Type: Content-Type must be application/json"],
+  ])("should drop an MCP transport rejection of a malformed client request: %s %s", (type, message) => {
+    expect(beforeSend(mcpEvent(message, { type }))).toBeNull();
+  });
+
+  it("should keep MCP tool failures and JSON-RPC server errors", () => {
+    const toolFailure = mcpEvent("Unexpected end of JSON input", { type: "SyntaxError", errorType: "tool_execution" });
+    const protocolError = mcpEvent("Not Acceptable: upstream", { errorType: "protocol" });
+    expect(beforeSend(toolFailure)).toBe(toolFailure);
+    expect(beforeSend(protocolError)).toBe(protocolError);
+  });
+
+  it("should keep other MCP transport errors", () => {
+    const transportErrors: [type: string, message: string][] = [
+      ["TypeError", "Body is unusable: Body has already been read"],
+      ["Error", "Session not found"],
+      ["Error", "Bad Request: Unsupported protocol version: 2027-01-01 (supported versions: 2025-11-25)"],
+      ["Error", "fetch failed"],
+    ];
+    for (const [type, message] of transportErrors) {
+      const event = mcpEvent(message, { type });
+      expect(beforeSend(event)).toBe(event);
+    }
+  });
+
+  it("should keep the same errors when they do not come from the MCP integration", () => {
+    const routeError = mcpEvent("Unexpected end of JSON input", { type: "SyntaxError", mechanismType: "generic" });
+    const unhandled = mcpEvent("Not Acceptable: x", { mechanismType: "auto.node.onunhandledrejection" });
+    expect(beforeSend(routeError)).toBe(routeError);
+    expect(beforeSend(unhandled)).toBe(unhandled);
+  });
+
+  it("should keep events without an exception", () => {
+    const event = { message: "hello", exception: undefined };
+    expect(beforeSend(event)).toBe(event);
+  });
+});
+
 describe("Sentry SDK contract", () => {
+  it("should match the mechanism and error type the installed MCP server integration sets for transport errors", () => {
+    const require = createRequire(import.meta.url);
+    const nextjsEntry = require.resolve("@sentry/nextjs");
+    const nodePackage = require.resolve("@sentry/node/package.json", { paths: [nextjsEntry] });
+    const corePackage = require.resolve("@sentry/core/package.json", { paths: [nodePackage] });
+    const mcpDir = join(dirname(corePackage), "build/esm/integrations/mcp-server");
+
+    expect(readFileSync(join(mcpDir, "errorCapture.js"), "utf8")).toContain(`type: "${MCP_SERVER_MECHANISM}"`);
+    expect(readFileSync(join(mcpDir, "transport.js"), "utf8")).toContain(`captureError(error, "${MCP_TRANSPORT_ERROR_TYPE}")`);
+  });
+
   it("should match the mechanism the installed browser SDK sets for unhandled rejections", () => {
     const require = createRequire(import.meta.url);
     const nextjsEntry = require.resolve("@sentry/nextjs");

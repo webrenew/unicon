@@ -56,8 +56,9 @@ const MINIFIED_CONNECTION_CLOSED = /^Minified React error #412;/;
 const DEV_CONNECTION_CLOSED = /^Connection closed\.$/;
 
 interface ExceptionLike {
+  type?: string | undefined;
   value?: string | undefined;
-  mechanism?: { type?: string | undefined } | undefined;
+  mechanism?: { type?: string | undefined; data?: Record<string, unknown> | undefined } | undefined;
 }
 
 interface ErrorEventLike {
@@ -90,6 +91,57 @@ export function isAbortedRscStreamRejection(event: ErrorEventLike, isProduction:
   const message = lastException.value ?? "";
   if (MINIFIED_CONNECTION_CLOSED.test(message)) return true;
   return !isProduction && DEV_CONNECTION_CLOSED.test(message);
+}
+
+/**
+ * Mechanism and error type `@sentry/core`'s MCP server instrumentation sets
+ * when it reports an MCP transport's `onerror`. sentry-options.test.ts reads
+ * the installed SDK, so an upstream rename fails CI instead of silently
+ * disabling the filter below.
+ */
+export const MCP_SERVER_MECHANISM = "auto.ai.mcp_server";
+export const MCP_TRANSPORT_ERROR_TYPE = "transport";
+
+/**
+ * Header rejections the MCP SDK's Streamable HTTP transport passes to
+ * `onerror` before answering the client 406 / 415.
+ */
+const MCP_HEADER_REJECTION = /^(Not Acceptable: |Unsupported Media Type: )/;
+
+/**
+ * True for the MCP transport rejecting a malformed client request (UNICON-F).
+ *
+ * Sentry's MCP server integration wraps the transport's `onerror` and reports
+ * every call as an unhandled error, including the SDK's own 4xx answers to bad
+ * client input. On /api/mcp, the requests that still reach the transport that
+ * way are 2025-era ones whose body is not JSON (the transport passes on the
+ * `SyntaxError` from `JSON.parse` and answers 400 / -32700) or whose Accept /
+ * Content-Type headers are wrong. Other malformed input (invalid JSON-RPC,
+ * unknown protocol versions, oversized bodies) is answered by the SDK's request
+ * classifier before any transport exists, so it never reaches Sentry.
+ *
+ * Dropping them is deliberate: the client already got its 4xx, and such a
+ * burst stays visible in Vercel's request logs, not in Sentry or app logs.
+ *
+ * Only transport-level reports are matched. Tool failures (`tool_execution`),
+ * JSON-RPC server errors (`protocol`) and other transport errors, such as a
+ * request body that could not be read (not a `SyntaxError`), still report.
+ */
+export function isMcpClientRequestRejection(event: ErrorEventLike): boolean {
+  const exceptions = event.exception?.values;
+  const lastException = exceptions?.[exceptions.length - 1];
+  const mechanism = lastException?.mechanism;
+  if (mechanism?.type !== MCP_SERVER_MECHANISM) return false;
+  if (mechanism.data?.error_type !== MCP_TRANSPORT_ERROR_TYPE) return false;
+
+  if (lastException?.type === "SyntaxError") return true;
+  return MCP_HEADER_REJECTION.test(lastException?.value ?? "");
+}
+
+/** Server `beforeSend`: drop MCP transport rejections of malformed client requests, keep everything else. */
+export function createServerBeforeSend() {
+  return <TEvent extends ErrorEventLike>(event: TEvent): TEvent | null =>
+    isMcpClientRequestRejection(event) ? null : event;
 }
 
 /** Browser `beforeSend`: drop abandoned RSC prefetch streams, keep everything else. */
