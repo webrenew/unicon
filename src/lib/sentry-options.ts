@@ -120,6 +120,9 @@ const MCP_HEADER_REJECTION = /^(Not Acceptable: |Unsupported Media Type: )/;
  * unknown protocol versions, oversized bodies) is answered by the SDK's request
  * classifier before any transport exists, so it never reaches Sentry.
  *
+ * Dropping them is deliberate: the client already got its 4xx, and such a
+ * burst stays visible in Vercel's request logs, not in Sentry or app logs.
+ *
  * Only transport-level reports are matched. Tool failures (`tool_execution`),
  * JSON-RPC server errors (`protocol`) and other transport errors, such as a
  * request body that could not be read (not a `SyntaxError`), still report.

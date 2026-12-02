@@ -45,7 +45,7 @@ export async function register() {
       ignoreErrors,
       dataCollection: SENTRY_DATA_COLLECTION,
       beforeSendLog: dropSentryLog,
-      // Drops the MCP SDK's 4xx answers to malformed client requests (UNICON-F).
+      // Sentry's MCP instrumentation is Node-only today; kept here for symmetry.
       beforeSend: createServerBeforeSend(),
       integrations: [Sentry.serveTunnelIntegration({ path: SENTRY_TUNNEL_PATH })],
     });
