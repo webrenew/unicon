@@ -14,6 +14,8 @@ import {
 const mcpServerMocks = vi.hoisted(() => ({
   close: vi.fn().mockResolvedValue(undefined),
   handleRequest: vi.fn(),
+  legacyHandleRequest: vi.fn(),
+  isLegacyRequest: vi.fn(),
 }));
 
 // The handler builds the server from the factory the route passes, as the SDK
@@ -23,9 +25,14 @@ vi.mock("@modelcontextprotocol/server", () => ({
     constructor(config: unknown) {
       void config;
     }
+
+    connect = vi.fn().mockResolvedValue(undefined);
+    close = vi.fn().mockResolvedValue(undefined);
   },
-  isLegacyRequest: vi.fn().mockResolvedValue(false),
-  WebStandardStreamableHTTPServerTransport: class {},
+  isLegacyRequest: mcpServerMocks.isLegacyRequest,
+  WebStandardStreamableHTTPServerTransport: class {
+    handleRequest = mcpServerMocks.legacyHandleRequest;
+  },
   createMcpHandler: (factory: (ctx: { era: "modern"; authInfo?: unknown }) => unknown) => ({
     fetch: async (request: Request, options?: { authInfo?: unknown }) => {
       factory({ era: "modern", authInfo: options?.authInfo });
@@ -76,6 +83,13 @@ describe("POST /api/mcp auth policy", () => {
     });
 
     getTrustedClientIpMock.mockReturnValue("203.0.113.10");
+    mcpServerMocks.isLegacyRequest.mockResolvedValue(false);
+    mcpServerMocks.legacyHandleRequest.mockResolvedValue(
+      new Response(JSON.stringify({ jsonrpc: "2.0", result: { leg: "legacy" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
 
     mcpServerMocks.handleRequest.mockResolvedValue(
       new Response(JSON.stringify({ jsonrpc: "2.0", result: {} }), {
@@ -130,5 +144,21 @@ describe("POST /api/mcp auth policy", () => {
     expect(registerBundleTools).toHaveBeenCalledWith(expect.any(Object), {
       userId: "user_pro",
     });
+  });
+
+  it("should serve the request on the legacy leg when classification fails", async () => {
+    mcpServerMocks.isLegacyRequest.mockRejectedValue(new TypeError("Body is unusable"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    const response = await POST(
+      new Request("https://example.com/api/mcp", { method: "POST", body: "{}" })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ jsonrpc: "2.0", result: { leg: "legacy" } });
+    expect(mcpServerMocks.legacyHandleRequest).toHaveBeenCalledTimes(1);
+    expect(mcpServerMocks.handleRequest).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith("MCP request classification failed; serving as legacy:", expect.any(TypeError));
+    warn.mockRestore();
   });
 });
